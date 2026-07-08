@@ -38,6 +38,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import static com.tianji.common.constants.ErrorInfo.Msg.OPERATE_FAILED;
@@ -74,12 +75,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Integer totalAmount = courseInfos.stream()
                 .map(CourseSimpleInfoDTO::getPrice).reduce(Integer::sum).orElse(0);
         // TODO 2.2.计算优惠金额
-        Integer discountAmount = 0;
-        Integer realAmount = totalAmount - discountAmount;
+        order.setDiscountAmount(0);
+        Integer realAmount = totalAmount - order.getDiscountAmount();
         // 2.3.封装其它信息
         order.setUserId(userId);
         order.setTotalAmount(totalAmount);
-        order.setDiscountAmount(discountAmount);
         order.setRealAmount(realAmount);
         order.setStatus(OrderStatus.NO_PAY.getValue());
         order.setMessage(OrderStatus.NO_PAY.getProgressName());
@@ -189,6 +189,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         if (CollUtils.isEmpty(courseInfos)) {
             throw new BizIllegalException(TradeErrorInfo.COURSE_NOT_EXISTS);
         }
+        List<OrderCourseVO> courses = BeanUtils.copyList(courseInfos, OrderCourseVO.class);
         // 2.计算总价
         int total = courseInfos.stream().mapToInt(CourseSimpleInfoDTO::getPrice).sum();
         // TODO 3.计算折扣
@@ -200,6 +201,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         vo.setOrderId(orderId);
         vo.setTotalAmount(total);
         vo.setDiscountAmount(discountAmount);
+        vo.setCourses(courses);
         return vo;
     }
 
@@ -272,8 +274,21 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     @Override
     public void deleteOrder(Long id) {
+        // 1.获取登录用户
+        Long userId = UserContext.getUser();
+        // 2.查询订单
+        Order order = getById(id);
+        if (order == null) {
+            return;
+        }
+        // 3.判断订单所属用户与当前登录用户是否一致
+        if(!Objects.equals(userId, order.getUserId())){
+            // 不一致，说明不是当前用户的订单，结束
+            throw new BadRequestException("不能删除他人订单");
+        }
+        // 4.删除订单
         boolean success = removeById(id);
-        if (success) {
+        if (!success) {
             throw new DbException(OPERATE_FAILED);
         }
     }

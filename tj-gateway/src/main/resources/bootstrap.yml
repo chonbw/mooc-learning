@@ -28,6 +28,8 @@ spring:
           uri: lb://auth-service
           predicates:
             - Path=/as/**
+          filters:
+            - PreserveHostHeader
         - id: ds
           uri: lb://data-service
           predicates:
@@ -72,6 +74,10 @@ spring:
           uri: lb://remark-service
           predicates:
             - Path=/rs/**
+        - id: prs
+          uri: lb://promotion-service
+          predicates:
+            - Path=/prs/**
       default-filters:
         - StripPrefix=1
       globalcors: # 全局的跨域处理
