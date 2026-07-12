@@ -155,10 +155,10 @@ public class LearningLessonServiceImpl extends ServiceImpl<LearningLessonMapper,
         vo.setLatestSectionIndex(cataInfo.getCIndex());
 
         // 5.统计课表中的课程数量 select count(1) from xxx where user_id = #{userId}
-        // Integer courseAmount = Convert.toInt(lambdaQuery()
-        //         .eq(LearningLesson::getUserId, userId)
-        //         .count());
-        // vo.setCourseAmount(courseAmount);
+        Integer courseAmount = Convert.toInt(lambdaQuery()
+                .eq(LearningLesson::getUserId, userId)
+                .count());
+        vo.setCourseAmount(courseAmount);
 
         return vo;
     }
