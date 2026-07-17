@@ -2,6 +2,8 @@ package com.tianji.learning.mapper;
 
 import com.tianji.learning.domain.po.LearningLesson;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import io.swagger.v3.oas.annotations.Parameter;
+import org.apache.ibatis.annotations.Param;
 
 /**
  * <p>
@@ -13,4 +15,5 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
  */
 public interface LearningLessonMapper extends BaseMapper<LearningLesson> {
 
+    Integer queryTotalPlan(@Param("userId") Long userId);
 }

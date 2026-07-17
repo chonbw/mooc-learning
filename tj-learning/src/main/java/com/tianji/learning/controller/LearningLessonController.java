@@ -3,14 +3,20 @@ package com.tianji.learning.controller;
 
 import com.tianji.common.domain.dto.PageDTO;
 import com.tianji.common.domain.query.PageQuery;
+import com.tianji.learning.domain.dto.LearningPlanDTO;
 import com.tianji.learning.domain.po.LearningLesson;
 import com.tianji.learning.domain.vo.LearningLessonVO;
+import com.tianji.learning.domain.vo.LearningPlanPageVO;
+import com.tianji.learning.domain.vo.LearningPlanVO;
 import com.tianji.learning.service.ILearningLessonService;
 import io.swagger.annotations.Api;
+import io.swagger.annotations.ApiOperation;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+
+import javax.validation.Valid;
 
 /**
  * <p>
@@ -50,7 +56,7 @@ public class LearningLessonController {
     @Operation(summary = "删除课表中的某课程")
     @DeleteMapping("/{courseId}")
     public void deleteCourseFromLesson(
-            @Parameter(description = "课程id", example = "1") @PathVariable("coursedId") Long courseId) {
+            @Parameter(description = "课程id", example = "1") @PathVariable("courseId") Long courseId) {
         lessonService.deleteCourseFromLesson(null, courseId);
     }
 
@@ -68,4 +74,15 @@ public class LearningLessonController {
         return lessonService.countLearningLessonByCourse(courseId);
     }
 
+    @Operation(summary = "创建学习计划")
+    @PostMapping("/plans")
+    public void createLearningPlans(@Valid @RequestBody LearningPlanDTO planDTO) {
+        lessonService.createLearningPlan(planDTO.getCourseId(), planDTO.getFreq());
+    }
+
+    @Operation(summary = "查询我的学习计划")
+    @GetMapping("/plans")
+    public LearningPlanPageVO queryMyPlans(PageQuery query) {
+        return lessonService.queryMyPlans(query);
+    }
 }
