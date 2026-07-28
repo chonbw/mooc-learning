@@ -9,7 +9,7 @@
     </parent>
     <modelVersion>4.0.0</modelVersion>
 
-    <artifactId>tj-learning</artifactId>
+    <artifactId>tj-remark</artifactId>
 
     <properties>
         <maven.compiler.source>11</maven.compiler.source>
