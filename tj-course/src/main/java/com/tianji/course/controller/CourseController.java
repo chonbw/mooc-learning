@@ -51,7 +51,6 @@ public class CourseController {
     @Autowired
     private ICourseCatalogueService courseCatalogueService;
 
-    //todo 二期做
 //    @GetMapping("statistics")
 //    @ApiOperation("课程数据统计")
     public CourseStatisticsVO statistics() {
