@@ -27,7 +27,7 @@ import java.util.List;
  * @since 2026-08-01
  */
 @RestController
-@RequestMapping("/coupon")
+@RequestMapping("/coupons")
 @Api(tags = "优惠券相关接口")
 @RequiredArgsConstructor
 public class CouponController {
