@@ -15,9 +15,8 @@ import com.tianji.promotion.mapper.UserCouponMapper;
 import com.tianji.promotion.service.IExchangeCodeService;
 import com.tianji.promotion.service.IUserCouponService;
 import com.tianji.promotion.utils.CodeUtil;
+import com.tianji.promotion.utils.RedisLock;
 import lombok.RequiredArgsConstructor;
-import org.redisson.api.RLock;
-import org.redisson.api.RedissonClient;
 import org.springframework.aop.framework.AopContext;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -26,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * <p>
@@ -41,7 +41,7 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
 
     private final CouponMapper couponMapper;
     private final IExchangeCodeService codeService;
-    private final RedissonClient redissonClient;
+    private final StringRedisTemplate redisTemplate;
 
     @Override
     public void receiveCoupon(Long couponId) {
@@ -60,11 +60,28 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
             throw new BadRequestException("优惠券库存不足");
         }
         Long userId = UserContext.getUser();
-        checkAndCreateUserCoupon(coupon, userId);
+        // 4. 校验并生成用户券
+        // 4.1. 创建锁对象
+        String key = "lock:coupon:uid:" + userId;
+        RedisLock lock = new RedisLock(key, redisTemplate);
+        try {
+            // 4.2. 尝试获取锁
+            boolean isLock = lock.tryLock(5, TimeUnit.SECONDS);
+            // 4.3. 判断是否获取成功
+            if (!isLock) {
+                throw new BizIllegalException("请求太频繁");
+            }
+            // 4.4. 获取成功，执行业务
+            IUserCouponService userCouponService = (IUserCouponService) AopContext.currentProxy();
+            userCouponService.checkAndCreateUserCoupon(coupon, userId);
+        } finally {
+            // 4.5. 释放锁
+            lock.unlock();
+        }
 
     }
 
-    //@Transactional
+    @Transactional
     public void checkAndCreateUserCoupon(Coupon coupon, Long userId) {
 
             // 4. 校验每人限领数量
@@ -113,7 +130,11 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
             Coupon coupon = couponMapper.selectById(exchangeCode.getExchangeTargetId());
             // 4.2. 获取用户
             Long userId = UserContext.getUser();
-            checkAndCreateUserCoupon(coupon, userId);
+            // 4.3. 加锁，保证同一用户并发领取时限领判断正确
+            synchronized (userId.toString().intern()) {
+                IUserCouponService userCouponService = (IUserCouponService) AopContext.currentProxy();
+                userCouponService.checkAndCreateUserCoupon(coupon, userId);
+            }
 
             // 5. 更新兑换码状态
             codeService.lambdaUpdate()
