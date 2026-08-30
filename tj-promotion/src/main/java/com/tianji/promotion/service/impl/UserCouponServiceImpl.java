@@ -64,18 +64,18 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
         // 4.1. 创建锁对象
         String key = "lock:coupon:uid:" + userId;
         RedisLock lock = new RedisLock(key, redisTemplate);
+        // 4.2. 尝试获取锁
+        boolean isLock = lock.tryLock(5, TimeUnit.SECONDS);
+        // 4.3. 判断是否获取成功：没拿到锁直接抛出，就不会进入下面的 try/finally，更不会误释放他人的锁
+        if (!isLock) {
+            throw new BizIllegalException("请求太频繁");
+        }
         try {
-            // 4.2. 尝试获取锁
-            boolean isLock = lock.tryLock(5, TimeUnit.SECONDS);
-            // 4.3. 判断是否获取成功
-            if (!isLock) {
-                throw new BizIllegalException("请求太频繁");
-            }
             // 4.4. 获取成功，执行业务
             IUserCouponService userCouponService = (IUserCouponService) AopContext.currentProxy();
             userCouponService.checkAndCreateUserCoupon(coupon, userId);
         } finally {
-            // 4.5. 释放锁
+            // 4.5. 释放锁（只有真正拿到锁才会执行到这里）
             lock.unlock();
         }
 
