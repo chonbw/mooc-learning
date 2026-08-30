@@ -16,6 +16,8 @@ import com.tianji.promotion.service.IExchangeCodeService;
 import com.tianji.promotion.service.IUserCouponService;
 import com.tianji.promotion.utils.CodeUtil;
 import lombok.RequiredArgsConstructor;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.aop.framework.AopContext;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -37,9 +39,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCoupon> implements IUserCouponService {
 
-    private final StringRedisTemplate redisTemplate;
     private final CouponMapper couponMapper;
     private final IExchangeCodeService codeService;
+    private final RedissonClient redissonClient;
 
     @Override
     public void receiveCoupon(Long couponId) {
@@ -58,14 +60,11 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
             throw new BadRequestException("优惠券库存不足");
         }
         Long userId = UserContext.getUser();
+        checkAndCreateUserCoupon(coupon, userId);
 
-        synchronized (userId.toString().intern()) {
-            Object userCouponService = AopContext.currentProxy();
-            checkAndCreateUserCoupon(coupon, userId);
-        }
     }
 
-    @Transactional
+    //@Transactional
     public void checkAndCreateUserCoupon(Coupon coupon, Long userId) {
 
             // 4. 校验每人限领数量
@@ -79,7 +78,10 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
                 throw new BadRequestException("领取次数太多");
             }
             // 5. 更新优惠券的已经发放的数量 + 1
-            couponMapper.incrIssueNum(coupon.getId());
+            int r = couponMapper.incrIssueNum(coupon.getId());
+            if (r == 0) {
+                throw new BizIllegalException("优惠券库存不足");
+            }
             // 6. 新增一个用户券
             saveUserCoupon(coupon, userId);
 
