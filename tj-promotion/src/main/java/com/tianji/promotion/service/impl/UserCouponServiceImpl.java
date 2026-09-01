@@ -1,31 +1,35 @@
 package com.tianji.promotion.service.impl;
 
 
-
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.tianji.common.autoconfigure.mq.RabbitMqHelper;
+import com.tianji.common.autoconfigure.redisson.annotations.Lock;
+import com.tianji.common.constants.MqConstants;
 import com.tianji.common.exceptions.BadRequestException;
 import com.tianji.common.exceptions.BizIllegalException;
 import com.tianji.common.utils.UserContext;
-import com.tianji.promotion.domain.enums.ExchangeCodeStatus;
+import com.tianji.promotion.domain.dto.UserCouponDTO;
 import com.tianji.promotion.domain.po.Coupon;
 import com.tianji.promotion.domain.po.ExchangeCode;
 import com.tianji.promotion.domain.po.UserCoupon;
+import com.tianji.promotion.enums.ExchangeCodeStatus;
 import com.tianji.promotion.mapper.CouponMapper;
 import com.tianji.promotion.mapper.UserCouponMapper;
 import com.tianji.promotion.service.IExchangeCodeService;
 import com.tianji.promotion.service.IUserCouponService;
 import com.tianji.promotion.utils.CodeUtil;
-import com.tianji.promotion.utils.RedisLock;
 import lombok.RequiredArgsConstructor;
-import org.springframework.aop.framework.AopContext;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.List;
+import java.time.ZoneId;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
+
+import static com.tianji.promotion.constants.PromotionConstants.COUPON_CACHE_KEY_PREFIX;
+import static com.tianji.promotion.constants.PromotionConstants.USER_COUPON_CACHE_KEY_PREFIX;
 
 /**
  * <p>
@@ -42,111 +46,153 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
     private final CouponMapper couponMapper;
     private final IExchangeCodeService codeService;
     private final StringRedisTemplate redisTemplate;
+    private final RabbitMqHelper mqHelper;
 
     @Override
+    @Lock(name = "lock:coupon:#{couponId}")
     public void receiveCoupon(Long couponId) {
-        // 1. 查询优惠券
-        Coupon coupon = couponMapper.selectById(couponId);
+        // 1.查询优惠券缓存
+        Coupon coupon = queryCouponByCache(couponId);
         if (coupon == null) {
-            throw new BadRequestException("优惠券不存在");
+            throw new BadRequestException("活动未开始");
         }
-        // 2. 校验发放时间
-        LocalDateTime now = LocalDateTime.now();
-        if(now.isBefore(coupon.getIssueBeginTime()) || now.isAfter(coupon.getIssueEndTime())){
-            throw new BadRequestException("优惠券发放已经结束或尚未开始");
+        // 2.校验发放时间
+        if (LocalDateTime.now().isAfter(coupon.getIssueEndTime())) {
+            throw new BadRequestException("活动已经结束");
         }
-        // 3. 校验库存
-        if (coupon.getIssueNum() >= coupon.getTotalNum()) {
-            throw new BadRequestException("优惠券库存不足");
+        // 3.校验库存
+        if (coupon.getTotalNum() <= 0) {
+            throw new BadRequestException("库存不足");
         }
         Long userId = UserContext.getUser();
-        // 4. 校验并生成用户券
-        // 4.1. 创建锁对象
-        String key = "lock:coupon:uid:" + userId;
-        RedisLock lock = new RedisLock(key, redisTemplate);
-        // 4.2. 尝试获取锁
-        boolean isLock = lock.tryLock(5, TimeUnit.SECONDS);
-        // 4.3. 判断是否获取成功：没拿到锁直接抛出，就不会进入下面的 try/finally，更不会误释放他人的锁
-        if (!isLock) {
-            throw new BizIllegalException("请求太频繁");
+        String key = USER_COUPON_CACHE_KEY_PREFIX + couponId;
+        // 4.领取数量 + 1（原子），判断是否超过每人限领数量
+        Long count = redisTemplate.opsForHash().increment(key, userId.toString(), 1);
+        if (count > coupon.getUserLimit()) {
+            // 超出限领数量，回滚领取数量
+            redisTemplate.opsForHash().increment(key, userId.toString(), -1);
+            throw new BadRequestException("领取次数过多");
         }
         try {
-            // 4.4. 获取成功，执行业务
-            IUserCouponService userCouponService = (IUserCouponService) AopContext.currentProxy();
-            userCouponService.checkAndCreateUserCoupon(coupon, userId);
-        } finally {
-            // 4.5. 释放锁（只有真正拿到锁才会执行到这里）
-            lock.unlock();
+            // 5.扣减缓存库存（原子）
+            redisTemplate.opsForHash().increment(COUPON_CACHE_KEY_PREFIX + couponId, "totalNum", -1);
+            // 6.发送MQ消息，异步落库
+            UserCouponDTO uc = UserCouponDTO.builder()
+                    .userId(userId)
+                    .couponId(couponId)
+                    .build();
+            mqHelper.send(MqConstants.Exchange.PROMOTION_EXCHANGE, MqConstants.Key.COUPON_RECEIVE, uc);
+        } catch (Exception e) {
+            // 发送失败，回滚领取数量和库存，保证用户可以重试
+            redisTemplate.opsForHash().increment(key, userId.toString(), -1);
+            redisTemplate.opsForHash().increment(COUPON_CACHE_KEY_PREFIX + couponId, "totalNum", 1);
+            throw e;
         }
-
-    }
-
-    @Transactional
-    public void checkAndCreateUserCoupon(Coupon coupon, Long userId) {
-
-            // 4. 校验每人限领数量
-            // 4.1. 统计当前用户对当前优惠券的已经领取的数量
-            Integer count = lambdaQuery()
-                    .eq(UserCoupon::getUserId, userId)
-                    .eq(UserCoupon::getCouponId, coupon.getId())
-                    .count();
-            // 4.2. 判断
-            if (count != null && count >= coupon.getUserLimit()) {
-                throw new BadRequestException("领取次数太多");
-            }
-            // 5. 更新优惠券的已经发放的数量 + 1
-            int r = couponMapper.incrIssueNum(coupon.getId());
-            if (r == 0) {
-                throw new BizIllegalException("优惠券库存不足");
-            }
-            // 6. 新增一个用户券
-            saveUserCoupon(coupon, userId);
-
     }
 
     @Override
     @Transactional
+    public void checkAndCreateUserCoupon(UserCouponDTO uc) {
+        // 1.查询优惠券
+        Coupon coupon = couponMapper.selectById(uc.getCouponId());
+        if (coupon == null) {
+            throw new BizIllegalException("优惠券不存在！");
+        }
+        // 2.更新优惠券的已经发放的数量 + 1（数据库原子判断，防止超发）
+        int r = couponMapper.incrIssueNum(coupon.getId());
+        if (r == 0) {
+            throw new BizIllegalException("优惠券库存不足！");
+        }
+        // 3.新增一个用户券
+        saveUserCoupon(coupon, uc.getUserId());
+        // 4.更新兑换码状态
+        if (uc.getSerialNum() != null) {
+            codeService.lambdaUpdate()
+                    .set(ExchangeCode::getUserId, uc.getUserId())
+                    .set(ExchangeCode::getStatus, ExchangeCodeStatus.USED)
+                    .eq(ExchangeCode::getId, uc.getSerialNum())
+                    .update();
+        }
+    }
+
+    @Override
     public void exchangeCoupon(String code) {
-        // 1. 校验并解析兑换码
+        // 1.校验并解析兑换码
         long serialNum = CodeUtil.parseCode(code);
-        // 2. 校验是否已经兑换 SETBIT KEY 4 1
-        boolean exchanged = codeService.updateExchangeMark(serialNum, true);
-        if (exchanged) {
+        Long userId = UserContext.getUser();
+        // 2.标记兑换码已被兑换（SETBIT原子操作，返回旧值，旧值为true说明已兑换）
+        boolean alreadyUsed = codeService.updateExchangeMark(serialNum, true);
+        if (alreadyUsed) {
             throw new BizIllegalException("兑换码已经被兑换过了");
         }
+        Long couponId = null;
+        boolean countIncremented = false;
         try {
-            // 3. 查询兑换码
-            ExchangeCode exchangeCode = codeService.getById(serialNum);
-            if (exchangeCode == null) {
+            // 3.查询兑换码对应的优惠券id
+            couponId = codeService.exchangeTargetId(serialNum);
+            if (couponId == null) {
                 throw new BizIllegalException("兑换码不存在！");
             }
-            // 4. 是否过期
-            LocalDateTime now = LocalDateTime.now();
-            if(now.isAfter(exchangeCode.getExpiredTime())){
-                throw new BizIllegalException("兑换码已经过期");
+            // 4.查询优惠券缓存
+            Coupon coupon = queryCouponByCache(couponId);
+            if (coupon == null) {
+                throw new BizIllegalException("活动未开始");
             }
-            // 4. 校验并生成用户券
-            // 4.1. 查询优惠券
-            Coupon coupon = couponMapper.selectById(exchangeCode.getExchangeTargetId());
-            // 4.2. 获取用户
-            Long userId = UserContext.getUser();
-            // 4.3. 加锁，保证同一用户并发领取时限领判断正确
-            synchronized (userId.toString().intern()) {
-                IUserCouponService userCouponService = (IUserCouponService) AopContext.currentProxy();
-                userCouponService.checkAndCreateUserCoupon(coupon, userId);
+            // 5.校验发放时间
+            if (LocalDateTime.now().isAfter(coupon.getIssueEndTime())) {
+                throw new BizIllegalException("活动已经结束");
             }
-
-            // 5. 更新兑换码状态
-            codeService.lambdaUpdate()
-                    .set(ExchangeCode::getUserId, userId)
-                    .set(ExchangeCode::getStatus, ExchangeCodeStatus.USED)
-                    .eq(ExchangeCode::getId, exchangeCode.getId())
-                    .update();
+            // 6.领取数量 + 1（原子），判断是否超过每人限领数量
+            String key = USER_COUPON_CACHE_KEY_PREFIX + couponId;
+            Long count = redisTemplate.opsForHash().increment(key, userId.toString(), 1);
+            countIncremented = true;
+            if (count > coupon.getUserLimit()) {
+                // 超出限领数量，回滚领取数量
+                redisTemplate.opsForHash().increment(key, userId.toString(), -1);
+                countIncremented = false;
+                throw new BizIllegalException("领取次数过多");
+            }
+            // 7.发送MQ消息，异步落库
+            UserCouponDTO uc = UserCouponDTO.builder()
+                    .userId(userId)
+                    .couponId(couponId)
+                    .serialNum((int) serialNum)
+                    .build();
+            mqHelper.send(MqConstants.Exchange.PROMOTION_EXCHANGE, MqConstants.Key.COUPON_RECEIVE, uc);
         } catch (Exception e) {
-            // 重置兑换的标记 0
+            // 8.失败回滚兑换标记；若已增加领取数量，一并回滚
             codeService.updateExchangeMark(serialNum, false);
+            if (countIncremented && couponId != null) {
+                redisTemplate.opsForHash().increment(USER_COUPON_CACHE_KEY_PREFIX + couponId, userId.toString(), -1);
+            }
             throw e;
         }
+    }
+
+    private Coupon queryCouponByCache(Long couponId) {
+        // 1.准备KEY
+        String key = COUPON_CACHE_KEY_PREFIX + couponId;
+        // 2.查询
+        Map<Object, Object> objMap = redisTemplate.opsForHash().entries(key);
+        if (objMap == null || objMap.isEmpty()) {
+            return null;
+        }
+        // 3.数据反序列化
+        Coupon coupon = new Coupon();
+        coupon.setId(couponId);
+        coupon.setIssueBeginTime(toLocalDateTime(objMap.get("issueBeginTime")));
+        coupon.setIssueEndTime(toLocalDateTime(objMap.get("issueEndTime")));
+        coupon.setTotalNum(Integer.parseInt(objMap.get("totalNum").toString()));
+        coupon.setUserLimit(Integer.parseInt(objMap.get("userLimit").toString()));
+        return coupon;
+    }
+
+    private LocalDateTime toLocalDateTime(Object value) {
+        if (value == null) {
+            return null;
+        }
+        long epochMilli = Long.parseLong(value.toString());
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMilli), ZoneId.systemDefault());
     }
 
     private void saveUserCoupon(Coupon coupon, Long userId) {

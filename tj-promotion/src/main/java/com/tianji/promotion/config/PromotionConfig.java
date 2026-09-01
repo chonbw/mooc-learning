@@ -45,4 +45,5 @@ public class PromotionConfig {
         executor.initialize();
         return executor;
     }
+
 }
