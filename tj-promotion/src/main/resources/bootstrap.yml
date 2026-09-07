@@ -45,7 +45,13 @@ tj:
       excludeLoginPaths:
         - /coupons/list
 
+
   promotion:
     aes:
       key: ${MOOC_AES_KEY}
       iv: ${MOOC_AES_IV}
+
+mq:
+  listener:
+    retry:
+      stateless: false
