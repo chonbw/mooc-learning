@@ -3,8 +3,6 @@ package com.mooc.user.constants;
 import java.time.Duration;
 
 public interface UserConstants {
-    String DEFAULT_PASSWORD = System.getenv("MOOC_INITIAL_PASSWORD");
-
     Long STUDENT_ROLE_ID = 2L;
     String STUDENT_ROLE_NAME = "学生";
 

@@ -25,6 +25,7 @@ import com.mooc.user.service.ICodeService;
 import com.mooc.user.service.IUserDetailService;
 import com.mooc.user.service.IUserService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +44,9 @@ import static com.mooc.user.constants.UserErrorInfo.Msg.*;
  */
 @Service
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
+
+    @Value("${MOOC_INITIAL_PASSWORD}")
+    private String initialPassword;
 
     @Autowired
     private PasswordEncoder passwordEncoder;
@@ -85,7 +89,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     public void resetPassword(Long userId) {
         User user = new User();
         user.setId(userId);
-        user.setPassword(passwordEncoder.encode(DEFAULT_PASSWORD));
+        user.setPassword(passwordEncoder.encode(initialPassword));
         AssertUtils.isTrue(updateById(user), USER_ID_NOT_EXISTS);
     }
 
@@ -173,7 +177,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         UserType type = UserType.of(userDTO.getType());
         // 1.保存用户基本信息
         User user = new User();
-        user.setPassword(passwordEncoder.encode(DEFAULT_PASSWORD));
+        user.setPassword(passwordEncoder.encode(initialPassword));
         user.setCellPhone(userDTO.getCellPhone());
         user.setUsername(userDTO.getCellPhone());
         user.setType(type);

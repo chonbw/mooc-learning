@@ -27,8 +27,8 @@ spring:
             refresh: false
 encrypt:
   key-store:
-    alias: mooc  #别名
-    location: classpath:mooc.jks  #KeyStore 证书库名称
+    alias: ${MOOC_STORE_ALIAS}  #别名
+    location: file:${user.home}/.mooc/mooc.jks  #KeyStore 证书库名称
     password: ${MOOC_STORE_PASSWORD}   #证书库密码
     secret: ${MOOC_STORE_SECRET}   #秘钥
 mooc:

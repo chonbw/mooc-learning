@@ -17,3 +17,14 @@ logs
 job
 
 note
+# Local credentials and keystores
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.keystore
+*-private.yml
+.env
+.env.*
+!.env.example
