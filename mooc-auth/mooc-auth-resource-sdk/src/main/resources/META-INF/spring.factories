@@ -1,0 +1,3 @@
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+  com.mooc.authsdk.resource.config.ResourceInterceptorConfiguration, \
+  com.mooc.authsdk.resource.config.FeignRelayUserAutoConfiguration

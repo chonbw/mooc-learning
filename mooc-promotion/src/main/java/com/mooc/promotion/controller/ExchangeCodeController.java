@@ -1,0 +1,39 @@
+package com.mooc.promotion.controller;
+
+
+import com.mooc.common.domain.dto.PageDTO;
+import com.mooc.promotion.domain.vo.ExchangeCodeVO;
+import com.mooc.promotion.query.CodeQuery;
+import com.mooc.promotion.service.IExchangeCodeService;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.validation.Valid;
+
+/**
+ * <p>
+ * 兑换码 前端控制器
+ * </p>
+ *
+ * @author author
+ * @since 2026-08-01
+ */
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/codes")
+@Tag(name = "兑换码控制器", description = "兑换码相关操作")
+public class ExchangeCodeController {
+
+    private final IExchangeCodeService codeService;
+
+    @GetMapping("page")
+    @Schema(description = "分页查询兑换码")
+    public PageDTO<ExchangeCodeVO> queryCodePage(@Valid CodeQuery query){
+        return codeService.queryCodePage(query);
+    }
+}

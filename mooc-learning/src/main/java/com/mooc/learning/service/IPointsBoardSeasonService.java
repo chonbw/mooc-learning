@@ -1,0 +1,19 @@
+package com.mooc.learning.service;
+
+import com.mooc.learning.domain.po.PointsBoardSeason;
+import com.baomidou.mybatisplus.extension.service.IService;
+
+import java.time.LocalDateTime;
+
+/**
+ * <p>
+ *  服务类
+ * </p>
+ *
+ * @author author
+ * @since 2026-07-29
+ */
+public interface IPointsBoardSeasonService extends IService<PointsBoardSeason> {
+
+    Integer querySeasonByTime(LocalDateTime time);
+}

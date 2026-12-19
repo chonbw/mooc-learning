@@ -1,0 +1,9 @@
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+ com.mooc.common.autoconfigure.mq.MqConfig,\
+ com.mooc.common.autoconfigure.mvc.JsonConfig,\
+ com.mooc.common.autoconfigure.mvc.MvcConfig,\
+ com.mooc.common.autoconfigure.mvc.ParamCheckerConfig,\
+ com.mooc.common.autoconfigure.mybatis.MybatisConfig,\
+ com.mooc.common.autoconfigure.redisson.RedissonConfig,\
+ com.mooc.common.autoconfigure.swagger.Knife4jConfiguration, \
+ com.mooc.common.autoconfigure.xxljob.XxlJobConfig

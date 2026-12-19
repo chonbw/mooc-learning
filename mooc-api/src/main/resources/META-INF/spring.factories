@@ -1,0 +1,5 @@
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+  com.mooc.api.config.RequestIdRelayConfiguration, \
+  com.mooc.api.config.RoleCacheConfig, \
+  com.mooc.api.config.FallbackConfig, \
+  com.mooc.api.config.CategoryCacheConfig

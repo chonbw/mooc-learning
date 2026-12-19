@@ -1,0 +1,20 @@
+package com.mooc.promotion.service.impl;
+
+import com.mooc.promotion.domain.po.CouponScope;
+import com.mooc.promotion.mapper.CouponScopeMapper;
+import com.mooc.promotion.service.ICouponScopeService;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import org.springframework.stereotype.Service;
+
+/**
+ * <p>
+ * 优惠券作用范围信息 服务实现类
+ * </p>
+ *
+ * @author author
+ * @since 2026-08-01
+ */
+@Service
+public class CouponScopeServiceImpl extends ServiceImpl<CouponScopeMapper, CouponScope> implements ICouponScopeService {
+
+}

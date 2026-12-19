@@ -1,0 +1,16 @@
+package com.mooc.pay.third.ali.config;
+
+import lombok.Data;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@Data
+@ConfigurationProperties(prefix = "mooc.pay.ali")
+public class AliPayProperties {
+    private String protocol = "https";
+    private String gatewayHost= "openapi.alipay.com";
+    private String signType = "RSA2";
+    private String appId;
+    private String merchantPrivateKey;
+    private String publicKey;
+    private String encryptKey;
+}

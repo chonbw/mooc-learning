@@ -1,0 +1,16 @@
+package com.mooc.learning.mapper;
+
+import com.mooc.learning.domain.po.PointsBoardSeason;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+
+/**
+ * <p>
+ *  Mapper 接口
+ * </p>
+ *
+ * @author author
+ * @since 2026-07-29
+ */
+public interface PointsBoardSeasonMapper extends BaseMapper<PointsBoardSeason> {
+
+}
