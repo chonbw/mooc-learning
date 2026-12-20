@@ -315,4 +315,20 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
         redisTemplate.opsForHash().putAll(PromotionConstants.COUPON_CACHE_KEY_PREFIX + coupon.getId(), map);
     }
 
+
+    @Override
+    public void beginIssueBatch(List<Coupon> coupons) {
+        for (Coupon coupon : coupons) {
+            LocalDateTime now = LocalDateTime.now();
+            // 与暂停发放及重复调度互斥，只更新仍处于待发放状态的记录。
+            boolean started = lambdaUpdate().eq(Coupon::getId, coupon.getId())
+                    .eq(Coupon::getStatus, UN_ISSUE)
+                    .le(Coupon::getIssueBeginTime, now)
+                    .gt(Coupon::getIssueEndTime, now)
+                    .set(Coupon::getStatus, ISSUING).update();
+            if (started) {
+                cacheCouponInfo(coupon);
+            }
+        }
+    }
 }

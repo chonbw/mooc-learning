@@ -49,7 +49,7 @@ public class PointsBoardController {
 
         // 2.查询赛季列表，必须是当前赛季之前的（开始时间小于等于当前时间）
         List<PointsBoardSeason> list = seasonService.lambdaQuery()
-                .le(PointsBoardSeason::getBeginTime, now).list();
+                .le(PointsBoardSeason::getBeginTime, now).orderByAsc(PointsBoardSeason::getBeginTime).list();
         if (CollUtils.isEmpty(list)) {
             return CollUtils.emptyList();
         }

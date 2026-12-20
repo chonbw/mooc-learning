@@ -12,6 +12,8 @@ import com.mooc.learning.domain.query.PointsBoardQuery;
 import com.mooc.learning.domain.vo.PointsBoardItemVO;
 import com.mooc.learning.domain.vo.PointsBoardVO;
 import com.mooc.learning.mapper.PointsBoardMapper;
+import com.mooc.learning.domain.po.PointsBoardSeason;
+import com.mooc.learning.mapper.PointsBoardSeasonMapper;
 import com.mooc.learning.service.IPointsBoardService;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.mooc.learning.utils.TableInfoContext;
@@ -42,26 +44,40 @@ public class PointsBoardServiceImpl extends ServiceImpl<PointsBoardMapper, Point
     private final StringRedisTemplate redisTemplate;
 
     private final UserClient userClient;
+    private final PointsBoardSeasonMapper seasons;
 
     @Override
     public PointsBoardVO queryPointsBoardBySeason(PointsBoardQuery query) {
         // 1.判断是否是查询当前赛季
         Long season = query.getSeason();
-        boolean isCurrent = season == null || season == 0;
-        // 2.获取Redis的Key
+        PointsBoardVO vo = new PointsBoardVO();
+        vo.setBoardList(Collections.emptyList());
+        vo.setRank(0);
+        vo.setPoints(0);
         LocalDateTime now = LocalDateTime.now();
         String key = RedisConstants.POINTS_BOARD_KEY_PREFIX + now.format(DateUtils.POINTS_BOARD_SUFFIX_FORMATTER);
-        // 2.查询我的积分和排名
-        PointsBoard myBoard = isCurrent ?
-                queryMyCurrentBoard(key) : // 查询当前榜单（Redis）
-                queryMyHistoryBoard(season); // 查询历史榜单（MySQL）
-        // 3.查询榜单列表
-        List<PointsBoard> list = isCurrent ?
-                queryCurrentBoardList(key, query.getPageNo(), query.getPageSize()) :
-                queryHistoryBoardList(query);
-        // 4.封装VO
-        PointsBoardVO vo = new PointsBoardVO();
-        // 4.1.处理我的信息
+        boolean archived = false;
+        if (season != null && season != 0) {
+            PointsBoardSeason selected = seasons.selectById(season);
+            if (selected == null || selected.getBeginTime().isAfter(now.toLocalDate())) return vo;
+            archived = baseMapper.countBoardTable(POINTS_BOARD_TABLE_PREFIX + season) > 0;
+            // 部分旧赛季尚未归档，按赛季起始月份读取原 Redis 榜单。
+            key = RedisConstants.POINTS_BOARD_KEY_PREFIX +
+                    selected.getBeginTime().format(DateUtils.POINTS_BOARD_SUFFIX_FORMATTER);
+        }
+        PointsBoard myBoard;
+        List<PointsBoard> list;
+        if (archived) {
+            try {
+                myBoard = queryMyHistoryBoard(season);
+                list = queryHistoryBoardList(query);
+            } finally {
+                TableInfoContext.remove();
+            }
+        } else {
+            myBoard = queryMyCurrentBoard(key);
+            list = queryCurrentBoardList(key, query.getPageNo(), query.getPageSize());
+        }
         if (myBoard != null) {
             vo.setPoints(myBoard.getPoints());
             vo.setRank(myBoard.getRank());
@@ -82,7 +98,7 @@ public class PointsBoardServiceImpl extends ServiceImpl<PointsBoardMapper, Point
             PointsBoardItemVO v = new PointsBoardItemVO();
             v.setPoints(p.getPoints());
             v.setRank(p.getRank());
-            v.setName(userMap.get(p.getUserId()));
+            v.setName(userMap.getOrDefault(p.getUserId(), "学员" + p.getUserId()));
             items.add(v);
         }
         vo.setBoardList(items);
@@ -98,7 +114,9 @@ public class PointsBoardServiceImpl extends ServiceImpl<PointsBoardMapper, Point
         // 1.计算表名
         TableInfoContext.setInfo(POINTS_BOARD_TABLE_PREFIX + query.getSeason());
         // 2.查询数据
-        Page<PointsBoard> page = page(query.toMpPage());
+        // 榜单只返回列表；自动 COUNT 先于动态分表改写，会误读空的模板表。
+        Page<PointsBoard> page = lambdaQuery().orderByAsc(PointsBoard::getId)
+                .page(new Page<>(query.getPageNo(), query.getPageSize(), false));
         // 3.数据处理
         List<PointsBoard> records = page.getRecords();
         if (CollUtils.isEmpty(records)) {

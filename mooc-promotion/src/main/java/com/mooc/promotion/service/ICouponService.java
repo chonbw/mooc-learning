@@ -38,4 +38,6 @@ public interface ICouponService extends IService<Coupon> {
     List<CouponVO> queryIssuingCoupons();
 
     void deleteById(Long id);
+
+    void beginIssueBatch(List<Coupon> coupons);
 }

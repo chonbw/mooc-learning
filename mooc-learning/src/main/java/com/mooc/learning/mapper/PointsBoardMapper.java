@@ -14,5 +14,9 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface PointsBoardMapper extends BaseMapper<PointsBoard> {
 
+    @org.apache.ibatis.annotations.Select("SELECT COUNT(*) FROM information_schema.tables " +
+            "WHERE table_schema = DATABASE() AND table_name = #{name}")
+    int countBoardTable(@Param("name") String name);
+
     void createPointsBoardTable(@Param("tableName") String tableName);
 }
