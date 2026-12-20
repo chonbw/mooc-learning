@@ -243,9 +243,13 @@ public class CouponServiceImpl extends ServiceImpl<CouponMapper, Coupon> impleme
     @Override
     public List<CouponVO> queryIssuingCoupons() {
         // 1.查询发放中的优惠券列表
+        LocalDateTime now = LocalDateTime.now();
         List<Coupon> coupons = lambdaQuery()
                 .eq(Coupon::getStatus, ISSUING)
                 .eq(Coupon::getObtainWay, ObtainType.PUBLIC)
+                .le(Coupon::getIssueBeginTime, now)
+                .gt(Coupon::getIssueEndTime, now)
+                .and(q -> q.isNull(Coupon::getTermEndTime).or().gt(Coupon::getTermEndTime, now))
                 .list();
         if (CollUtils.isEmpty(coupons)) {
             return CollUtils.emptyList();

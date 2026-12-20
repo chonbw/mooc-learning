@@ -5,6 +5,13 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.mooc.api.client.course.CourseClient;
 import com.mooc.api.constants.CourseStatus;
+import com.mooc.api.client.promotion.PromotionClient;
+import com.mooc.api.dto.promotion.CouponDiscountDTO;
+import com.mooc.api.dto.promotion.OrderCourseDTO;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.util.Collections;
+import java.util.HashSet;
 import com.mooc.api.dto.course.CourseSimpleInfoDTO;
 import com.mooc.api.dto.trade.OrderBasicDTO;
 import com.mooc.common.autoconfigure.mq.RabbitMqHelper;
@@ -58,6 +65,28 @@ import static com.mooc.trade.constants.TradeErrorInfo.ORDER_NOT_EXISTS;
 public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements IOrderService {
 
     private final CourseClient courseClient;
+    private final PromotionClient promotionClient;
+
+    private List<CouponDiscountDTO> offers(List<CourseSimpleInfoDTO> courses) {
+        List<OrderCourseDTO> items = courses.stream().map(course -> {
+            OrderCourseDTO item = new OrderCourseDTO();
+            item.setId(course.getId());
+            item.setPrice(course.getPrice());
+            item.setCateId(course.getThirdCateId());
+            return item;
+        }).collect(Collectors.toList());
+        List<CouponDiscountDTO> choices = promotionClient.available(items);
+        return choices == null ? Collections.emptyList() : choices;
+    }
+
+    // Recalculate with server-side prices and the current user's usable coupons.
+    private CouponDiscountDTO selectedOffer(List<CourseSimpleInfoDTO> courses, List<Long> ids) {
+        // 兼容旧版结算页未选券时提交的 [null]。
+        if (ids == null || ids.isEmpty() || (ids.size() == 1 && ids.get(0) == null)) return null;
+        return offers(courses).stream()
+                .filter(o -> o.getIds().size() == ids.size() && new HashSet<>(o.getIds()).equals(new HashSet<>(ids)))
+                .findFirst().orElseThrow(() -> new BadRequestException("优惠券已失效，请重新结算"));
+    }
     private final IOrderDetailService detailService;
     private final ICartService cartService;
     private final TradeProperties tradeProperties;
@@ -74,8 +103,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         // 2.1.计算订单金额
         Integer totalAmount = courseInfos.stream()
                 .map(CourseSimpleInfoDTO::getPrice).reduce(Integer::sum).orElse(0);
-        // TODO 2.2.计算优惠金额
-        order.setDiscountAmount(0);
+        CouponDiscountDTO selected = selectedOffer(courseInfos, placeOrderDTO.getCouponIds());
+        order.setDiscountAmount(selected == null ? 0 : selected.getDiscountAmount());
+        if (selected != null) order.setCouponIds(selected.getIds());
         Integer realAmount = totalAmount - order.getDiscountAmount();
         // 2.3.封装其它信息
         order.setUserId(userId);
@@ -90,14 +120,33 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         // 3.封装订单详情
         List<OrderDetail> orderDetails = new ArrayList<>(courseInfos.size());
         for (CourseSimpleInfoDTO courseInfo : courseInfos) {
-            orderDetails.add(packageOrderDetail(courseInfo, order));
+            OrderDetail detail = packageOrderDetail(courseInfo, order);
+            if (selected != null) {
+                int discount = selected.getDiscountDetail().getOrDefault(courseInfo.getId(), 0);
+                if (discount < 0 || discount > courseInfo.getPrice()) throw new BadRequestException("优惠分摊金额错误");
+                detail.setDiscountAmount(discount);
+                detail.setRealPayAmount(courseInfo.getPrice() - discount);
+            }
+            orderDetails.add(detail);
         }
 
         // 4.写入数据库
+        if (orderDetails.stream().mapToInt(OrderDetail::getRealPayAmount).sum() != realAmount) {
+            throw new BadRequestException("订单金额不一致");
+        }
         saveOrderAndDetails(order, orderDetails);
 
         // 5.删除购物车数据
         cartService.deleteCartByUserAndCourseIds(userId, placeOrderDTO.getCourseIds());
+        if (selected != null) {
+            promotionClient.use(selected.getIds());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == STATUS_ROLLED_BACK) promotionClient.refund(selected.getIds());
+                }
+            });
+        }
 
         // 6.构建下单结果
         return PlaceOrderResultVO.builder()
@@ -111,6 +160,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private List<CourseSimpleInfoDTO> getOnShelfCourse(List<Long> courseIds) {
         // 1.查询课程
         List<CourseSimpleInfoDTO> courseInfos = courseClient.getSimpleInfoList(courseIds);
+        if (courseInfos == null || courseInfos.isEmpty() || courseInfos.size() != courseIds.size()) {
+            throw new BadRequestException("课程不存在或重复");
+        }
         LocalDateTime now = LocalDateTime.now();
         // 2.判断状态
         for (CourseSimpleInfoDTO courseInfo : courseInfos) {
@@ -192,8 +244,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         List<OrderCourseVO> courses = BeanUtils.copyList(courseInfos, OrderCourseVO.class);
         // 2.计算总价
         int total = courseInfos.stream().mapToInt(CourseSimpleInfoDTO::getPrice).sum();
-        // TODO 3.计算折扣
-        int discountAmount = 0;
+        List<CouponDiscountDTO> discounts = offers(courseInfos);
+        discounts = discounts.stream().sorted((a,b) -> b.getDiscountAmount().compareTo(a.getDiscountAmount()))
+                .collect(Collectors.toList());
+        int discountAmount = discounts.isEmpty() ? 0 : discounts.get(0).getDiscountAmount();
         // 4.生成订单id
         long orderId = IdWorker.getId();
         // 5.组织返回
@@ -201,6 +255,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         vo.setOrderId(orderId);
         vo.setTotalAmount(total);
         vo.setDiscountAmount(discountAmount);
+        vo.setDiscounts(discounts);
         vo.setCourses(courses);
         return vo;
     }
@@ -215,7 +270,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         detail.setCoverUrl(courseInfo.getCoverUrl());
         detail.setName(courseInfo.getName());
         detail.setValidDuration(courseInfo.getValidDuration());
-        detail.setDiscountAmount(0);// TODO 计算优惠金额
+        detail.setDiscountAmount(0);
         detail.setRealPayAmount(courseInfo.getPrice() - detail.getDiscountAmount());
         return detail;
     }
@@ -270,6 +325,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         // 5.更新订单条目的状态
         detailService.updateStatusByOrderId(orderId, OrderStatus.CLOSED.getValue());
+        if (order.getCouponIds() != null && !order.getCouponIds().isEmpty()) {
+            promotionClient.refund(order.getCouponIds());
+        }
     }
 
     @Override
@@ -389,8 +447,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         o.setPayTime(payResult.getSuccessTime());
         o.setPayChannel(payResult.getPayChannel());
         o.setPayOrderNo(payResult.getPayOrderNo());
-        o.setMessage("用户支付成功");
-        updateById(o);
+        o.setMessage("local-demo".equals(payResult.getPayChannel()) ? "本地模拟支付成功，未扣款" : "用户支付成功");
+        if (!lambdaUpdate().eq(Order::getId, o.getId())
+                .eq(Order::getStatus, OrderStatus.NO_PAY.getValue()).update(o)) return;
         // 3.更新订单条目
         detailService.markDetailSuccessByOrderId(o.getId(), payResult.getPayChannel(), payResult.getSuccessTime());
         // 4.查询订单包含的课程信息

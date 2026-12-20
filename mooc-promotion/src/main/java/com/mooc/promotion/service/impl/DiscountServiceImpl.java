@@ -96,7 +96,7 @@ public class DiscountServiceImpl implements IDiscountService {
     public CouponDiscountDTO queryDiscountDetailByOrder(OrderCouponDTO orderCouponDTO) {
         // 1.查询用户优惠券
         List<Long> userCouponIds = orderCouponDTO.getUserCouponIds();
-        List<Coupon> coupons = userCouponMapper.queryCouponByUserCouponIds(userCouponIds, UserCouponStatus.UNUSED);
+        List<Coupon> coupons = userCouponMapper.queryCouponByUserCouponIds(userCouponIds, UserCouponStatus.UNUSED, UserContext.getUser());
         if (CollUtils.isEmpty(coupons)) {
             return null;
         }

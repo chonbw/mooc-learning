@@ -8,6 +8,7 @@
         FROM user_coupon uc
             INNER JOIN coupon c ON uc.coupon_id = c.id
         WHERE uc.user_id = #{userId} AND uc.status = 1
+          AND NOW() >= uc.term_begin_time AND NOW() &lt; uc.term_end_time
     </select>
     <select id="queryCouponByUserCouponIds" resultType="com.mooc.promotion.domain.po.Coupon">
         SELECT c.id, c.discount_type, c.`specific`, c.discount_value, c.threshold_amount,
@@ -18,6 +19,7 @@
         <foreach collection="userCouponIds" separator="," item="id" open="(" close=")">
             #{id}
         </foreach>
-        AND uc.status = #{status}
+        AND uc.user_id = #{userId} AND uc.status = #{status}
+        AND NOW() >= uc.term_begin_time AND NOW() &lt; uc.term_end_time
     </select>
 </mapper>

@@ -9,3 +9,7 @@ spring:
 logging:
   level:
     com.mooc: debug
+mooc:
+  demo:
+    payment:
+      enabled: true

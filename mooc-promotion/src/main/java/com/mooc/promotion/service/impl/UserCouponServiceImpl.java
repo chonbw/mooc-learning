@@ -65,20 +65,44 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
     @Lock(name = "lock:coupon:#{couponId}")
     public void receiveCoupon(Long couponId) {
         // 1.查询优惠券缓存
-        Coupon coupon = queryCouponByCache(couponId);
-        if (coupon == null) {
-            throw new BadRequestException("活动未开始");
+        // Reconcile the active campaign under the existing coupon lock.
+        Coupon campaign = couponMapper.selectById(couponId);
+        LocalDateTime now = LocalDateTime.now();
+        if (campaign == null || campaign.getStatus() != com.mooc.promotion.enums.CouponStatus.ISSUING
+                || campaign.getObtainWay() != com.mooc.promotion.enums.ObtainType.PUBLIC
+                || campaign.getIssueBeginTime() == null || now.isBefore(campaign.getIssueBeginTime())) {
+            throw new BadRequestException("活动未开始或不支持公开领取");
         }
-        // 2.校验发放时间
-        if (LocalDateTime.now().isAfter(coupon.getIssueEndTime())) {
+        if (campaign.getIssueEndTime() == null || !now.isBefore(campaign.getIssueEndTime())
+                || (campaign.getTermEndTime() != null && !now.isBefore(campaign.getTermEndTime()))) {
             throw new BadRequestException("活动已经结束");
         }
-        // 3.校验库存
+        Coupon coupon = queryCouponByCache(couponId);
+        int remaining = Math.max(0, campaign.getTotalNum() - campaign.getIssueNum());
+        // Never replenish a reservation that is still waiting for the MQ consumer.
+        if (coupon != null) remaining = Math.min(remaining, coupon.getTotalNum());
+        String cacheKey = COUPON_CACHE_KEY_PREFIX + couponId;
+        if (coupon == null || !campaign.getIssueEndTime().equals(coupon.getIssueEndTime())
+                || !campaign.getIssueBeginTime().equals(coupon.getIssueBeginTime())
+                || !campaign.getUserLimit().equals(coupon.getUserLimit()) || remaining != coupon.getTotalNum()) {
+            Map<String, String> fields = new java.util.HashMap<>();
+            fields.put("issueBeginTime", String.valueOf(campaign.getIssueBeginTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()));
+            fields.put("issueEndTime", String.valueOf(campaign.getIssueEndTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()));
+            fields.put("userLimit", campaign.getUserLimit().toString());
+            fields.put("totalNum", String.valueOf(remaining));
+            redisTemplate.opsForHash().putAll(cacheKey, fields);
+            redisTemplate.expire(cacheKey, java.time.Duration.between(now, campaign.getIssueEndTime()));
+        }
+        coupon = campaign;
+        coupon.setTotalNum(remaining);
         if (coupon.getTotalNum() <= 0) {
             throw new BadRequestException("库存不足");
         }
         Long userId = UserContext.getUser();
         String key = USER_COUPON_CACHE_KEY_PREFIX + couponId;
+        long issued = lambdaQuery().eq(UserCoupon::getUserId, userId)
+                .eq(UserCoupon::getCouponId, couponId).count();
+        if (issued >= coupon.getUserLimit()) throw new BadRequestException("领取次数过多");
         // 4.领取数量 + 1（原子），判断是否超过每人限领数量
         Long count = redisTemplate.opsForHash().increment(key, userId.toString(), 1);
         if (count > coupon.getUserLimit()) {
@@ -211,86 +235,45 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
     @Transactional
     public void writeOffCoupon(List<Long> userCouponIds) {
         // 1.查询优惠券
-        List<UserCoupon> userCoupons = listByIds(userCouponIds);
-        if (CollUtils.isEmpty(userCoupons)) {
-            return;
-        }
-        // 2.处理数据
-        List<UserCoupon> list = userCoupons.stream()
-                // 过滤无效券
-                .filter(coupon -> {
-                    if (coupon == null) {
-                        return false;
-                    }
-                    if (UserCouponStatus.UNUSED != coupon.getStatus()) {
-                        return false;
-                    }
-                    LocalDateTime now = LocalDateTime.now();
-                    return !now.isBefore(coupon.getTermBeginTime()) && !now.isAfter(coupon.getTermEndTime());
-                })
-                // 组织新增数据
-                .map(coupon -> {
-                    UserCoupon c = new UserCoupon();
-                    c.setId(coupon.getId());
-                    c.setStatus(UserCouponStatus.USED);
-                    return c;
-                })
-                .collect(Collectors.toList());
-
-        // 4.核销，修改优惠券状态
-        boolean success = updateBatchById(list);
-        if (!success) {
-            return;
-        }
-        // 5.更新已使用数量
-        List<Long> couponIds = userCoupons.stream().map(UserCoupon::getCouponId).collect(Collectors.toList());
-        int c = couponMapper.incrUsedNum(couponIds, 1);
-        if (c < 1) {
-            throw new DbException("更新优惠券使用数量失败！");
-        }
+        changeUsage(userCouponIds, true);
     }
 
     @Override
     @Transactional
     public void refundCoupon(List<Long> userCouponIds) {
-        // 1.查询优惠券
-        List<UserCoupon> userCoupons = listByIds(userCouponIds);
-        if (CollUtils.isEmpty(userCoupons)) {
-            return;
-        }
-        // 2.处理优惠券数据
-        List<UserCoupon> list = userCoupons.stream()
-                // 过滤无效券
-                .filter(coupon -> coupon != null && UserCouponStatus.USED == coupon.getStatus())
-                // 更新状态字段
-                .map(coupon -> {
-                    UserCoupon c = new UserCoupon();
-                    c.setId(coupon.getId());
-                    // 3.判断有效期，是否已经过期，如果过期，则状态为 已过期，否则状态为 未使用
-                    LocalDateTime now = LocalDateTime.now();
-                    UserCouponStatus status = now.isAfter(coupon.getTermEndTime()) ?
-                            UserCouponStatus.EXPIRED : UserCouponStatus.UNUSED;
-                    c.setStatus(status);
-                    return c;
-                }).collect(Collectors.toList());
+        changeUsage(userCouponIds, false);
+    }
 
-        // 4.修改优惠券状态
-        boolean success = updateBatchById(list);
-        if (!success) {
-            return;
+    private void changeUsage(List<Long> ids, boolean use) {
+        Long user = UserContext.getUser();
+        if (user == null || ids == null || ids.isEmpty() || ids.contains(null)
+                || ids.stream().distinct().count() != ids.size()) {
+            throw new BadRequestException("无效的优惠券");
         }
-        // 5.更新已使用数量
-        List<Long> couponIds = userCoupons.stream().map(UserCoupon::getCouponId).collect(Collectors.toList());
-        int c = couponMapper.incrUsedNum(couponIds, -1);
-        if (c < 1) {
-            throw new DbException("更新优惠券使用数量失败！");
+        LocalDateTime now = LocalDateTime.now();
+        List<UserCoupon> coupons = lambdaQuery().eq(UserCoupon::getUserId, user)
+                .in(UserCoupon::getId, ids).orderByAsc(UserCoupon::getId).list();
+        if (coupons.size() != ids.size()) throw new BizIllegalException("优惠券不存在");
+        for (UserCoupon uc : coupons) {
+            if (use && (now.isBefore(uc.getTermBeginTime()) || !now.isBefore(uc.getTermEndTime()))) {
+                throw new BizIllegalException("优惠券不在有效期内");
+            }
+            UserCouponStatus target = use ? UserCouponStatus.USED :
+                    (now.isBefore(uc.getTermEndTime()) ? UserCouponStatus.UNUSED : UserCouponStatus.EXPIRED);
+            boolean changed = lambdaUpdate().eq(UserCoupon::getId, uc.getId())
+                    .eq(UserCoupon::getUserId, user)
+                    .eq(UserCoupon::getStatus, use ? UserCouponStatus.UNUSED : UserCouponStatus.USED)
+                    .set(UserCoupon::getStatus, target).set(UserCoupon::getUsedTime, use ? now : null).update();
+            if (!changed || couponMapper.incrUsedNum(List.of(uc.getCouponId()), use ? 1 : -1) != 1) {
+                throw new BizIllegalException("优惠券状态已变化，请刷新后重试");
+            }
         }
     }
 
     @Override
     public List<String> queryDiscountRules(List<Long> userCouponIds) {
         // 1.查询优惠券信息
-        List<Coupon> coupons = baseMapper.queryCouponByUserCouponIds(userCouponIds, UserCouponStatus.USED);
+        List<Coupon> coupons = baseMapper.queryCouponByUserCouponIds(userCouponIds, UserCouponStatus.USED, UserContext.getUser());
         if (CollUtils.isEmpty(coupons)) {
             return CollUtils.emptyList();
         }
