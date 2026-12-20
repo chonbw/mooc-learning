@@ -9,12 +9,14 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.mooc.api.cache.CategoryCache;
 import com.mooc.api.client.course.CatalogueClient;
 import com.mooc.api.client.course.CourseClient;
+import com.mooc.api.client.remark.RemarkClient;
 import com.mooc.api.client.search.SearchClient;
 import com.mooc.api.client.user.UserClient;
 import com.mooc.api.dto.course.CataSimpleInfoDTO;
 import com.mooc.api.dto.course.CourseFullInfoDTO;
 import com.mooc.api.dto.course.CourseSimpleInfoDTO;
 import com.mooc.api.dto.user.UserDTO;
+import com.mooc.api.dto.remark.NoteLikeStateDTO;
 import com.mooc.common.autoconfigure.mq.RabbitMqHelper;
 import com.mooc.common.constants.Constant;
 import com.mooc.common.domain.dto.PageDTO;
@@ -58,6 +60,7 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements IN
     private final UserClient userClient;
     private final RabbitMqHelper mqHelper;
     private final CategoryCache categoryCache;
+    private final RemarkClient remarkClient;
 
     @Override
     @Transactional
@@ -91,6 +94,7 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements IN
         note.setCreateTime(null);
         note.setUpdateTime(null);
         note.setGatheredNoteId(note.getId());
+        note.setLikedTimes(0);
         note.setIsGathered(true);
         note.setIsPrivate(true);
         note.setUserId(userId);
@@ -319,7 +323,13 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements IN
         removeById(id);
     }
 
+    private static boolean isPublicOriginal(Note note) {
+        return note != null && note.getGatheredNoteId() == null
+                && !Boolean.TRUE.equals(note.getIsPrivate()) && !Boolean.TRUE.equals(note.getHidden());
+    }
+
     private PageDTO<NoteVO> parseNotePages(Page<Note> page) {
+
         // 1.非空判断
         List<Note> records = page.getRecords();
         if (CollUtils.isEmpty(records)) {
@@ -332,6 +342,26 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements IN
                 new HashMap<>() :
                 stuInfos.stream().collect(Collectors.toMap(UserDTO::getId, s -> s));
 
+        Set<Long> originalIds = records.stream().map(Note::getGatheredNoteId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, Note> originals = originalIds.isEmpty() ? Collections.emptyMap() :
+                listByIds(originalIds).stream().collect(Collectors.toMap(Note::getId, n -> n));
+        Set<Long> likeIds = records.stream()
+                .map(n -> n.getGatheredNoteId() == null ? n : originals.get(n.getGatheredNoteId()))
+                .filter(NoteServiceImpl::isPublicOriginal)
+                .map(Note::getId).collect(Collectors.toSet());
+        List<NoteLikeStateDTO> snapshots = new ArrayList<>(likeIds.size());
+        if (UserContext.getUser() != null) {
+            List<Long> ids = new ArrayList<>(likeIds);
+            for (int i = 0; i < ids.size(); i += 200) {
+                List<NoteLikeStateDTO> pageStates =
+                        remarkClient.queryNoteLikeStates(ids.subList(i, Math.min(ids.size(), i + 200)));
+                if (pageStates != null) snapshots.addAll(pageStates);
+            }
+        }
+        Map<Long, NoteLikeStateDTO> liveLikes = snapshots.stream().collect(Collectors.toMap(
+                NoteLikeStateDTO::getBizId, state -> state, (first, second) -> first));
+
         // 3.处理VO
         List<NoteVO> list = new ArrayList<>(records.size());
         for (Note r : records) {
@@ -343,6 +373,15 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements IN
                 v.setAuthorIcon(author.getIcon());
             }
             v.setIsGathered(BooleanUtils.isTrue(r.getIsGathered()));
+            Note original = r.getGatheredNoteId() == null ? r : originals.get(r.getGatheredNoteId());
+            v.setLikedTimes(0);
+            if (isPublicOriginal(original)) {
+                v.setLikeBizId(original.getId().toString());
+                NoteLikeStateDTO live = liveLikes.get(original.getId());
+                v.setLiked(live != null && live.isLiked());
+                v.setLikedTimes(live != null ? live.getLikedTimes() :
+                        (original.getLikedTimes() == null ? 0 : original.getLikedTimes()));
+            }
             list.add(v);
         }
         return new PageDTO<>(page.getTotal(), page.getPages(), list);

@@ -5,9 +5,12 @@ import com.mooc.api.dto.leanring.LearningLessonDTO;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 
 @FeignClient(value = "learning-service", fallbackFactory = LearningClientFallback.class)
 public interface LearningClient {
+    @GetMapping("/notes/{id}/likeable")
+    Boolean isLikeable(@PathVariable("id") Long id, @RequestParam("bizType") String bizType);
 
     /**
      * 统计课程学习人数

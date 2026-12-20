@@ -1,6 +1,7 @@
 package com.mooc.remark.service;
 
 import com.mooc.remark.domain.dto.LikeRecordFormDTO;
+import com.mooc.api.dto.remark.NoteLikeStateDTO;
 import com.mooc.remark.domain.po.LikedRecord;
 import com.baomidou.mybatisplus.extension.service.IService;
 
@@ -21,6 +22,8 @@ public interface ILikedRecordService extends IService<LikedRecord> {
     void addLikeRecord(@Valid LikeRecordFormDTO recordDTO);
 
     Set<Long> isBizLiked(List<Long> bizIds);
+    Set<Long> isNoteLiked(List<Long> bizIds);
+    List<NoteLikeStateDTO> queryNoteLikeStates(List<Long> bizIds);
 
     void readLikedTimesAndSendMessage(String bizType, int maxBizSize);
 }

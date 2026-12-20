@@ -253,7 +253,7 @@ public class OrderDetailServiceImpl extends ServiceImpl<OrderDetailMapper, Order
         for (OrderDetail detail : details) {
             detail.setStatus(PAYED.getValue());
             detail.setPayChannel(payChannel);
-            detail.setCourseExpireTime(successTime.plusMinutes(detail.getValidDuration()));
+            detail.setCourseExpireTime(PurchaseCourseValidity.expiresAfterPayment(successTime, detail.getValidDuration()));
         }
         updateBatchById(details);
     }
@@ -288,9 +288,22 @@ public class OrderDetailServiceImpl extends ServiceImpl<OrderDetailMapper, Order
             return false;
         }
 
-        // 4.找到未过期的
         LocalDateTime now = LocalDateTime.now();
-        return orders.stream().anyMatch(o -> o.getCourseExpireTime().isAfter(now));
+        if (orders.stream().anyMatch(detail -> PurchaseCourseValidity.isValid(
+                detail.getCourseExpireTime(), null, null, now))) {
+            return true;
+        }
+
+        // Legacy paid rows may contain minutes instead of the configured months.
+        // Only reconstruct expiry from the matching order for this authenticated user.
+        List<Long> orderIds = orders.stream().map(OrderDetail::getOrderId).filter(Objects::nonNull)
+                .distinct().collect(Collectors.toList());
+        if (orderIds.isEmpty()) return false;
+        Map<Long, LocalDateTime> payTimes = orderMapper.selectBatchIds(orderIds).stream()
+                .filter(order -> Objects.equals(userId, order.getUserId()) && order.getPayTime() != null)
+                .collect(Collectors.toMap(Order::getId, Order::getPayTime));
+        return orders.stream().anyMatch(detail -> PurchaseCourseValidity.isValid(
+                detail.getCourseExpireTime(), payTimes.get(detail.getOrderId()), detail.getValidDuration(), now));
     }
 
     @Override

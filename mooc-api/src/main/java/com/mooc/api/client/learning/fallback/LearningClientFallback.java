@@ -13,6 +13,10 @@ public class LearningClientFallback implements FallbackFactory<LearningClient> {
         log.error("查询学习服务异常", cause);
         return new LearningClient() {
             @Override
+            public Boolean isLikeable(Long id, String bizType) {
+                return false;
+            }
+            @Override
             public Integer countLearningLessonByCourse(Long courseId) {
                 return 0;
             }

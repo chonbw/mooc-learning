@@ -5,6 +5,9 @@ import com.mooc.learning.domain.dto.NoteFormDTO;
 import com.mooc.learning.domain.query.NotePageQuery;
 import com.mooc.learning.domain.vo.NoteVO;
 import com.mooc.learning.service.INoteService;
+import com.mooc.learning.domain.po.InteractionReply;
+import com.mooc.learning.domain.po.Note;
+import com.mooc.learning.service.IInteractionReplyService;
 import io.swagger.annotations.ApiOperation;
 import io.swagger.annotations.ApiParam;
 import lombok.RequiredArgsConstructor;
@@ -25,6 +28,21 @@ import javax.validation.Valid;
 public class NoteController {
 
     private final INoteService noteService;
+    private final IInteractionReplyService replyService;
+
+    @GetMapping("/{id}/likeable")
+    public boolean isLikeable(@PathVariable("id") Long id, @RequestParam("bizType") String bizType) {
+        if ("NOTE".equals(bizType)) {
+            Note note = noteService.getById(id);
+            return note != null && note.getGatheredNoteId() == null
+                    && !Boolean.TRUE.equals(note.getIsPrivate()) && !Boolean.TRUE.equals(note.getHidden());
+        }
+        if ("QA".equals(bizType)) {
+            InteractionReply reply = replyService.getById(id);
+            return reply != null && !Boolean.TRUE.equals(reply.getHidden());
+        }
+        return false;
+    }
 
     @ApiOperation("新增笔记")
     @PostMapping

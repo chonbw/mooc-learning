@@ -56,6 +56,8 @@ public class Note implements Serializable {
      */
     private Integer noteMoment;
 
+    private Integer likedTimes;
+
     /**
      * 笔记内容
      */

@@ -11,6 +11,10 @@ import java.time.LocalDateTime;
 public class NoteVO {
     @ApiModelProperty("主键id")
     private Long id;
+    @ApiModelProperty("可点赞的原笔记 ID；为空时不可点赞")
+    private String likeBizId;
+    private boolean liked;
+    private int likedTimes;
     @ApiModelProperty("笔记内容")
     private String content;
     @ApiModelProperty("记录笔记时的视频播放时间，单位秒")

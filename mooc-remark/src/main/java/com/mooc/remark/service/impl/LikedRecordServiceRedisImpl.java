@@ -2,6 +2,10 @@ package com.mooc.remark.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.mooc.api.dto.remark.LikedTimesDTO;
+import com.mooc.api.dto.remark.NoteLikeStateDTO;
+import com.mooc.api.client.learning.LearningClient;
+import com.mooc.common.exceptions.BadRequestException;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import com.mooc.common.autoconfigure.mq.RabbitMqHelper;
 import com.mooc.common.utils.CollUtils;
 import com.mooc.common.utils.StringUtils;
@@ -20,6 +24,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Collections;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -40,38 +46,87 @@ public class LikedRecordServiceRedisImpl extends ServiceImpl<LikedRecordMapper, 
 
     private final RabbitMqHelper mqHelper;
     private final StringRedisTemplate redisTemplate;
+    private final LearningClient learningClient;
+
+    private static final DefaultRedisScript<Long> UPDATE_LIKE = new DefaultRedisScript<>(
+            "local changed; if ARGV[1] == '1' then changed = redis.call('SADD', KEYS[1], ARGV[2]); "
+                    + "else changed = redis.call('SREM', KEYS[1], ARGV[2]); end; "
+                    + "if changed > 0 then redis.call('ZADD', KEYS[2], redis.call('SCARD', KEYS[1]), ARGV[3]); end; "
+                    + "return changed;", Long.class);
+
+    private static String likeKey(String bizType, Long id) {
+        return RedisConstants.LIKES_BIZ_KEY_PREFIX + ("NOTE".equals(bizType) ? "NOTE:" : "") + id;
+    }
 
     @Override
     public void addLikeRecord(LikeRecordFormDTO recordDTO) {
-        // 1.基于前端的参数，判断是执行点赞还是取消点赞
-        boolean success = recordDTO.getLiked() ? like(recordDTO) : unlike(recordDTO);
-        // 2.判断是否执行成功，如果失败，则直接结束
-        if (!success) {
-            return;
+        Long userId = UserContext.getUser();
+        Long id = recordDTO.getBizId();
+        String type = recordDTO.getBizType();
+        if (userId == null || id == null || id <= 0 || (!"QA".equals(type) && !"NOTE".equals(type))) {
+            throw new BadRequestException("无效的点赞操作");
         }
-        // 3.如果执行成功，统计点赞总数
-        Long likedTimes = redisTemplate.opsForSet()
-                .size(RedisConstants.LIKES_BIZ_KEY_PREFIX + recordDTO.getBizId());
-        if (likedTimes == null) {
-            return;
+        if (!Boolean.TRUE.equals(learningClient.isLikeable(id, type))) {
+            throw new BadRequestException("点赞对象不存在或不可点赞");
         }
-        // 4.缓存点总数到Redis
-        redisTemplate.opsForZSet().add(
-                RedisConstants.LIKES_TIMES_KEY_PREFIX + recordDTO.getBizType(),
-                recordDTO.getBizId().toString(),
-                likedTimes
-        );
+        redisTemplate.execute(UPDATE_LIKE, List.of(likeKey(type, id), RedisConstants.LIKES_TIMES_KEY_PREFIX + type),
+                Boolean.TRUE.equals(recordDTO.getLiked()) ? "1" : "0", userId.toString(), id.toString());
     }
 
     @Override
     public Set<Long> isBizLiked(List<Long> bizIds) {
-        // 1.获取登录用户id
+        return readUserLikes("QA", bizIds);
+    }
+
+    @Override
+    public Set<Long> isNoteLiked(List<Long> bizIds) {
+        return readUserLikes("NOTE", bizIds);
+    }
+
+    @Override
+    public List<NoteLikeStateDTO> queryNoteLikeStates(List<Long> bizIds) {
+        if (CollUtils.isEmpty(bizIds)) return Collections.emptyList();
+        if (bizIds.size() > 200) throw new BadRequestException("最多查询 200 条笔记");
         Long userId = UserContext.getUser();
+        if (userId == null) return Collections.emptyList();
+        List<Long> ids = bizIds.stream().filter(Objects::nonNull).filter(id -> id > 0)
+                .distinct().collect(Collectors.toList());
+        if (ids.isEmpty()) return Collections.emptyList();
+        List<Object> pipeline = redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
+            StringRedisConnection src = (StringRedisConnection) connection;
+            for (Long id : ids) {
+                String key = likeKey("NOTE", id);
+                src.sCard(key);
+                src.sIsMember(key, userId.toString());
+            }
+            return null;
+        });
+        return zipNoteLikeStates(ids, pipeline);
+    }
+
+    static List<NoteLikeStateDTO> zipNoteLikeStates(List<Long> ids, List<Object> pipeline) {
+        // A failed/incomplete Redis read is distinct from a successful zero count.
+        if (pipeline == null || pipeline.size() != ids.size() * 2) return Collections.emptyList();
+        List<NoteLikeStateDTO> snapshots = new ArrayList<>(ids.size());
+        for (int i = 0; i < ids.size(); i++) {
+            Object count = pipeline.get(i * 2);
+            Object liked = pipeline.get(i * 2 + 1);
+            if (!(count instanceof Number) || !(liked instanceof Boolean)) continue;
+            long total = Math.max(0L, ((Number) count).longValue());
+            snapshots.add(new NoteLikeStateDTO(ids.get(i), Boolean.TRUE.equals(liked),
+                    (int) Math.min(Integer.MAX_VALUE, total)));
+        }
+        return snapshots;
+    }
+
+    private Set<Long> readUserLikes(String bizType, List<Long> bizIds) {
+        Long userId = UserContext.getUser();
+        if (userId == null || CollUtils.isEmpty(bizIds)) return CollUtils.emptySet();
         // 2.查询点赞状态
         List<Object> objects = redisTemplate.executePipelined((RedisCallback<Object>) connection -> {
             StringRedisConnection src = (StringRedisConnection) connection;
             for (Long bizId : bizIds) {
-                String key = RedisConstants.LIKES_BIZ_KEY_PREFIX + bizId;
+                String key = likeKey(bizType, bizId);
                 src.sIsMember(key, userId.toString());
             }
             return null;
@@ -108,23 +163,4 @@ public class LikedRecordServiceRedisImpl extends ServiceImpl<LikedRecordMapper, 
                 list);
     }
 
-    private boolean unlike(LikeRecordFormDTO recordDTO) {
-        // 1.获取用户id
-        Long userId = UserContext.getUser();
-        // 2.获取Key
-        String key = RedisConstants.LIKES_BIZ_KEY_PREFIX + recordDTO.getBizId();
-        // 3.执行SREM命令
-        Long result = redisTemplate.opsForSet().remove(key, userId.toString());
-        return result != null && result > 0;
-    }
-
-    private boolean like(LikeRecordFormDTO recordDTO) {
-        // 1.获取用户id
-        Long userId = UserContext.getUser();
-        // 2.获取Key
-        String key = RedisConstants.LIKES_BIZ_KEY_PREFIX + recordDTO.getBizId();
-        // 3.执行SADD命令
-        Long result = redisTemplate.opsForSet().add(key, userId.toString());
-        return result != null && result > 0;
-    }
 }

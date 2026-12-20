@@ -2,6 +2,7 @@ package com.mooc.remark.controller;
 
 
 import com.mooc.remark.domain.dto.LikeRecordFormDTO;
+import com.mooc.api.dto.remark.NoteLikeStateDTO;
 import com.mooc.remark.service.ILikedRecordService;
 import io.swagger.annotations.Api;
 import io.swagger.v3.oas.annotations.Operation;
@@ -27,6 +28,16 @@ import java.util.Set;
 public class LikedRecordController {
 
     private final ILikedRecordService likedRecordService;
+
+    @GetMapping("/notes/states")
+    public List<NoteLikeStateDTO> queryNoteLikeStates(@RequestParam("bizIds") List<Long> bizIds) {
+        return likedRecordService.queryNoteLikeStates(bizIds);
+    }
+
+    @GetMapping("/notes/list")
+    public Set<Long> isNoteLiked(@RequestParam("bizIds") List<Long> bizIds) {
+        return likedRecordService.isNoteLiked(bizIds);
+    }
 
     @PostMapping
     @Operation(summary = "点赞或取消点赞")
