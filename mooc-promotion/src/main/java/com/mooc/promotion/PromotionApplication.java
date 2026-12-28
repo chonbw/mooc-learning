@@ -12,6 +12,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 
+@EnableScheduling
 @EnableAspectJAutoProxy(exposeProxy = true)
 @SpringBootApplication
 @MapperScan("com.mooc.promotion.mapper")

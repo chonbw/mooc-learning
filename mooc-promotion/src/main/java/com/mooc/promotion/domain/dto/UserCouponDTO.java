@@ -19,4 +19,6 @@ public class UserCouponDTO {
     private Long couponId;
     @Schema(description = "兑换码序列号（id）")
     private Integer serialNum;
+    @Schema(description = "领券请求唯一标识")
+    private String requestId;
 }

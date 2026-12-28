@@ -55,6 +55,43 @@ public class RabbitMqHelper {
     }
 
     /**
+     * 可靠发送普通消息，等待 Broker 确认并检查消息路由结果
+     */
+    public <T> void sendConfirmed(String exchange, String routingKey, T t, String messageId) {
+        // 1.确认连接已开启生产者确认与消息退回
+        if (!rabbitTemplate.getConnectionFactory().isPublisherConfirms()
+                || !rabbitTemplate.getConnectionFactory().isPublisherReturns()) {
+            throw new IllegalStateException("RabbitMQ 未开启 Confirm 或 Return");
+        }
+        // 2.每次投递生成独立的确认标识，业务消息标识在重试时保持不变
+        CorrelationData correlationData = new CorrelationData(UUID.randomUUID().toString(true));
+        rabbitTemplate.convertAndSend(exchange, routingKey, t, message -> {
+            if (!Boolean.TRUE.equals(rabbitTemplate.isMandatoryFor(message))) {
+                throw new IllegalStateException("RabbitMQ 未开启 mandatory");
+            }
+            message.getMessageProperties().setMessageId(messageId);
+            message.getMessageProperties().setDeliveryMode(org.springframework.amqp.core.MessageDeliveryMode.PERSISTENT);
+            return processor.postProcessMessage(message);
+        }, correlationData);
+        // 3.等待 Broker ACK，路由失败时即使收到 ACK 也不能视为成功
+        try {
+            CorrelationData.Confirm confirm = correlationData.getFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+            if (correlationData.getReturned() != null) {
+                throw new IllegalStateException("RabbitMQ 消息路由失败：" + correlationData.getReturned().getReplyText());
+            }
+            if (!confirm.isAck()) {
+                throw new IllegalStateException("RabbitMQ 消息未确认：" + confirm.getReason());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("等待 RabbitMQ 消息确认中断", e);
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            // 超时不代表消息一定没有发送成功，由调用者保留待发记录并幂等重试
+            throw new IllegalStateException("RabbitMQ 消息确认结果未知", e);
+        }
+    }
+
+    /**
      * 根据exchange和routingKey发送消息，并且可以设置延迟时间
      */
     public <T> void sendDelayMessage(String exchange, String routingKey, T t, Duration delay) {

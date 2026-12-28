@@ -4,9 +4,7 @@ package com.mooc.promotion.service.impl;
 import com.baomidou.mybatisplus.core.metadata.OrderItem;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.mooc.common.autoconfigure.mq.RabbitMqHelper;
 import com.mooc.common.autoconfigure.redisson.annotations.Lock;
-import com.mooc.common.constants.MqConstants;
 import com.mooc.common.domain.dto.PageDTO;
 import com.mooc.common.exceptions.BadRequestException;
 import com.mooc.common.exceptions.BizIllegalException;
@@ -59,7 +57,7 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
     private final CouponMapper couponMapper;
     private final IExchangeCodeService codeService;
     private final StringRedisTemplate redisTemplate;
-    private final RabbitMqHelper mqHelper;
+    private final CouponOutboxService couponOutboxService;
 
     @Override
     @Lock(name = "lock:coupon:#{couponId}")
@@ -110,19 +108,26 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
             redisTemplate.opsForHash().increment(key, userId.toString(), -1);
             throw new BadRequestException("领取次数过多");
         }
+        boolean stockDeducted = false;
         try {
             // 5.扣减缓存库存（原子）
             redisTemplate.opsForHash().increment(COUPON_CACHE_KEY_PREFIX + couponId, "totalNum", -1);
-            // 6.发送MQ消息，异步落库
+            stockDeducted = true;
+            // 6.保存待发消息，异步投递并落库
             UserCouponDTO uc = UserCouponDTO.builder()
                     .userId(userId)
                     .couponId(couponId)
                     .build();
-            mqHelper.send(MqConstants.Exchange.PROMOTION_EXCHANGE, MqConstants.Key.COUPON_RECEIVE, uc);
+            couponOutboxService.enqueue(uc);
+        } catch (CouponOutboxService.EnqueueUncertainException e) {
+            // 待发记录可能已提交，不直接回滚库存
+            throw e;
         } catch (Exception e) {
-            // 发送失败，回滚领取数量和库存，保证用户可以重试
+            // 待发记录保存失败，回滚领取数量和库存
             redisTemplate.opsForHash().increment(key, userId.toString(), -1);
-            redisTemplate.opsForHash().increment(COUPON_CACHE_KEY_PREFIX + couponId, "totalNum", 1);
+            if (stockDeducted) {
+                redisTemplate.opsForHash().increment(COUPON_CACHE_KEY_PREFIX + couponId, "totalNum", 1);
+            }
             throw e;
         }
     }
@@ -130,6 +135,10 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
     @Override
     @Transactional
     public void checkAndCreateUserCoupon(UserCouponDTO uc) {
+        // 0.重复消息直接结束，消费标记与业务数据在同一事务内提交
+        if (!couponOutboxService.claimConsumption(uc)) {
+            return;
+        }
         // 1.查询优惠券
         Coupon coupon = couponMapper.selectById(uc.getCouponId());
         if (coupon == null) {
@@ -144,11 +153,14 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
         saveUserCoupon(coupon, uc.getUserId());
         // 4.更新兑换码状态
         if (uc.getSerialNum() != null) {
-            codeService.lambdaUpdate()
+            boolean updated = codeService.lambdaUpdate()
                     .set(ExchangeCode::getUserId, uc.getUserId())
                     .set(ExchangeCode::getStatus, ExchangeCodeStatus.USED)
                     .eq(ExchangeCode::getId, uc.getSerialNum())
                     .update();
+            if (!updated) {
+                throw new DbException("更新兑换码状态失败");
+            }
         }
     }
 
@@ -214,13 +226,16 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
                 countIncremented = false;
                 throw new BizIllegalException("领取次数过多");
             }
-            // 7.发送MQ消息，异步落库
+            // 7.保存待发消息，异步投递并落库
             UserCouponDTO uc = UserCouponDTO.builder()
                     .userId(userId)
                     .couponId(couponId)
                     .serialNum((int) serialNum)
                     .build();
-            mqHelper.send(MqConstants.Exchange.PROMOTION_EXCHANGE, MqConstants.Key.COUPON_RECEIVE, uc);
+            couponOutboxService.enqueue(uc);
+        } catch (CouponOutboxService.EnqueueUncertainException e) {
+            // 待发记录可能已提交，不直接回滚兑换标记
+            throw e;
         } catch (Exception e) {
             // 8.失败回滚兑换标记；若已增加领取数量，一并回滚
             codeService.updateExchangeMark(serialNum, false);
@@ -321,7 +336,9 @@ public class UserCouponServiceImpl extends ServiceImpl<UserCouponMapper, UserCou
         }
         uc.setTermBeginTime(termBeginTime);
         uc.setTermEndTime(termEndTime);
-        save(uc);
+        if (!save(uc)) {
+            throw new DbException("新增用户优惠券失败");
+        }
     }
 
 }
