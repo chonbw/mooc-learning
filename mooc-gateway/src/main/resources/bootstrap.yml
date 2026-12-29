@@ -82,6 +82,10 @@ spring:
           uri: lb://promotion-service
           predicates:
             - Path=/prs/**
+        - id: mooc-ai-assistant
+          uri: ${MOOC_AI_ASSISTANT_URL:http://127.0.0.1:8010}
+          predicates:
+            - Path=/ai/**
       default-filters:
         - StripPrefix=1
       globalcors: # 全局的跨域处理

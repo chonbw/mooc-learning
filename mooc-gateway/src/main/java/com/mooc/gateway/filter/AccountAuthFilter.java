@@ -10,6 +10,10 @@ import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cloud.gateway.route.Route;
+import org.springframework.http.HttpStatus;
+import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 import org.springframework.util.AntPathMatcher;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.util.pattern.PathPattern;
@@ -35,6 +39,11 @@ public class AccountAuthFilter implements GlobalFilter, Ordered {
     private static final PathPattern MY_COURSE_REVIEW_INTERNAL = ROUTES.parse("/courses/{courseId}/reviews/mine");
     private static final PathPattern LIKES_INTERNAL = ROUTES.parse("/likes");
 
+    private static final String AI_ROUTE_ID = "mooc-ai-assistant";
+    private static final String AI_SECRET_HEADER = "x-mooc-ai-secret";
+    @Value("${MOOC_AI_GATEWAY_SECRET:}")
+    private String aiSecret = "";
+
     private final AuthUtil authUtil;
     private final AuthProperties authProperties;
     private final AntPathMatcher antPathMatcher = new AntPathMatcher();
@@ -51,10 +60,16 @@ public class AccountAuthFilter implements GlobalFilter, Ordered {
         String antPath = method + ":" + request.getPath();
 
         // Only authenticated gateway state can supply this internal principal.
-        request = request.mutate().headers(headers -> headers.remove(USER_HEADER)).build();
+        request = request.mutate().headers(headers -> {
+            headers.remove(USER_HEADER);
+            headers.remove(AI_SECRET_HEADER);
+        }).build();
         ServerWebExchange sanitized = exchange.mutate().request(request).build();
 
-        boolean loginRequired = requiresLogin(request);
+        Route route = exchange.getAttribute(GATEWAY_ROUTE_ATTR);
+        boolean aiRoute = route != null && AI_ROUTE_ID.equals(route.getId());
+        boolean aiRequest = aiRoute && !"OPTIONS".equals(method);
+        boolean loginRequired = aiRequest || requiresLogin(request);
         if (!loginRequired && isExcludePath(antPath)) {
             return chain.filter(sanitized);
         }
@@ -67,9 +82,21 @@ public class AccountAuthFilter implements GlobalFilter, Ordered {
 
         // Keep existing role checks and public-route rules in force.
         authUtil.checkAuth(antPath, r);
+        if (aiRequest && (!r.success() || r.getData() == null || r.getData().getUserId() == null)) {
+            exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+            return exchange.getResponse().setComplete();
+        }
+        // AI 服务不对公网开放；网关缺少内部密钥时拒绝转发。
+        if (aiRequest && aiSecret.length() < 32) {
+            exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+            return exchange.getResponse().setComplete();
+        }
         if (r.success()) {
             ServerHttpRequest trusted = request.mutate()
-                    .headers(headers -> headers.set(USER_HEADER, r.getData().getUserId().toString()))
+                    .headers(headers -> {
+                        headers.set(USER_HEADER, r.getData().getUserId().toString());
+                        if (aiRequest) headers.set(AI_SECRET_HEADER, aiSecret);
+                    })
                     .build();
             sanitized = sanitized.mutate().request(trusted).build();
         }
