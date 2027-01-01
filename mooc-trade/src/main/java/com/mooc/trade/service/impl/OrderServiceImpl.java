@@ -435,6 +435,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Override
     @Transactional
     public void handlePaySuccess(PayResultDTO payResult) {
+        // 仅处理明确成功且包含有效订单与成功时间的支付通知。
+        if (payResult == null || payResult.getStatus() != PayResultDTO.SUCCESS
+                || payResult.getBizOrderId() == null || payResult.getSuccessTime() == null) {
+            return;
+        }
         // 1.查询订单
         Order order = getById(payResult.getBizOrderId());
         if (order == null) {

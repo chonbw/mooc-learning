@@ -6,6 +6,7 @@ import com.mooc.common.exceptions.BizIllegalException;
 import com.mooc.common.utils.AssertUtils;
 import com.mooc.common.utils.BeanUtils;
 import com.mooc.common.utils.CollUtils;
+import java.util.Objects;
 import com.mooc.pay.sdk.client.PayClient;
 import com.mooc.pay.sdk.constants.PayType;
 import com.mooc.pay.sdk.dto.PayApplyDTO;
@@ -118,15 +119,13 @@ public class PayServiceImpl implements IPayService {
         }
         // 3.查询支付状态
         PayResultDTO payResult = payClient.queryPayResult(orderId);
-        int status = payResult.getStatus();
-        if(PayResultDTO.SUCCESS != status){
-            // 3.1.支付中或支付失败，需要重试查询
-            if(message.getDelayMillis().size() == 0){
-                // 重试次数用尽，结束
-                return;
+        if (payResult == null || payResult.getStatus() != PayResultDTO.SUCCESS
+                || !Objects.equals(orderId, payResult.getBizOrderId())) {
+            // 支付中、失败和查询结果未知均不得进入支付成功流程。
+            if (message.getDelayMillis() != null && !message.getDelayMillis().isEmpty()) {
+                sendDelayQueryMessage(message);
             }
-            // 发送延迟查询消息，再次查询支付状态
-            sendDelayQueryMessage(message);
+            return;
         }
         // 3.2.支付成功
         orderService.handlePaySuccess(payResult);
