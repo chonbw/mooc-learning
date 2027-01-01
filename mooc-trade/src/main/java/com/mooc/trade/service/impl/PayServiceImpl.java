@@ -6,6 +6,7 @@ import com.mooc.common.exceptions.BizIllegalException;
 import com.mooc.common.utils.AssertUtils;
 import com.mooc.common.utils.BeanUtils;
 import com.mooc.common.utils.CollUtils;
+import com.mooc.common.utils.UserContext;
 import java.util.Objects;
 import com.mooc.pay.sdk.client.PayClient;
 import com.mooc.pay.sdk.constants.PayType;
@@ -64,7 +65,7 @@ public class PayServiceImpl implements IPayService {
         Long orderId = payApply.getOrderId();
         // 1.查询订单信息
         Order order = orderService.getById(orderId);
-        if (order == null) {
+        if (order == null || UserContext.getUser() == null || !Objects.equals(order.getUserId(), UserContext.getUser())) {
             throw new BadRequestException(ORDER_NOT_EXISTS);
         }
         // 2.判断订单状态

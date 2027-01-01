@@ -69,6 +69,17 @@ public class RefundApplyServiceImpl extends ServiceImpl<RefundApplyMapper, Refun
     private final ThreadPoolTaskExecutor sendRefundRequestExecutor;
     private final RabbitMqHelper rabbitMqHelper;
 
+    // 用户查询自己的退款，管理端员工须通过网关权限校验后才能查询他人的退款。
+    private void requireRefundAccess(RefundApply apply) {
+        Long userId = UserContext.getUser();
+        if (userId == null) throw new BadRequestException(TradeErrorInfo.REFUND_NOT_EXISTS);
+        if (Objects.equals(userId, apply.getUserId())) return;
+        UserDTO actor = userClient.queryUserById(userId);
+        if (actor == null || !UserType.STAFF.equalsValue(actor.getType())) {
+            throw new BadRequestException(TradeErrorInfo.REFUND_NOT_EXISTS);
+        }
+    }
+
     @Override
     public List<RefundApply> queryByDetailId(Long id) {
         // 1.根据id倒序查询，最新的退款申请在最前面
@@ -256,6 +267,7 @@ public class RefundApplyServiceImpl extends ServiceImpl<RefundApplyMapper, Refun
         if (apply == null) {
             throw new BadRequestException(TradeErrorInfo.REFUND_NOT_EXISTS);
         }
+        requireRefundAccess(apply);
         // 2.转换VO
         RefundApplyVO vo = BeanUtils.copyBean(apply, RefundApplyVO.class);
 
@@ -347,34 +359,39 @@ public class RefundApplyServiceImpl extends ServiceImpl<RefundApplyMapper, Refun
     @Override
     @Transactional
     public void cancelRefundApply(RefundCancelDTO cancelDTO) {
-        // 1.查询退款申请记录
+        // 1.仅接受一个有效标识，按当前用户查询，避免操作他人的退款。
         Long applyId = cancelDTO.getId();
         Long detailId = cancelDTO.getOrderDetailId();
+        Long userId = UserContext.getUser();
+        if (userId == null || (applyId == null) == (detailId == null)) {
+            throw new BadRequestException(TradeErrorInfo.REFUND_NOT_EXISTS);
+        }
         List<RefundApply> list = lambdaQuery()
+                .eq(RefundApply::getUserId, userId)
                 .eq(applyId != null, RefundApply::getId, applyId)
                 .eq(detailId != null, RefundApply::getOrderDetailId, detailId)
-                .list();
-        // 2.判断是否为空
-        if (CollUtils.isEmpty(list)) {
-            return;
-        }
-        // 3.获取最新一次退款记录，判断状态
+                .orderByDesc(RefundApply::getId).list();
+        if (CollUtils.isEmpty(list)) throw new BadRequestException(TradeErrorInfo.REFUND_NOT_EXISTS);
         RefundApply apply = list.get(0);
         if (!RefundStatus.UN_APPROVE.equalsValue(apply.getStatus())) {
-            // 申请已经完成审批或退款，不能撤销
             throw new BizIllegalException(TradeErrorInfo.REFUND_APPROVED);
         }
-        // 4.更新退款记录
-        RefundApply r = new RefundApply();
-        r.setId(applyId);
-        r.setStatus(RefundStatus.CANCEL.getValue());
-        r.setMessage(RefundStatus.CANCEL.getProgressName());
-        boolean success = updateById(r);
-        if (!success) {
-            throw new DbException(ErrorInfo.Msg.DB_UPDATE_EXCEPTION);
-        }
-        // 4.更新子订单状态
-        detailService.updateRefundStatusById(r.getOrderDetailId(), r.getStatus());
+        // 2.审批与撤销竞争时，仅待审批的申请可撤销。
+        boolean success = lambdaUpdate()
+                .eq(RefundApply::getId, apply.getId())
+                .eq(RefundApply::getUserId, userId)
+                .eq(RefundApply::getStatus, RefundStatus.UN_APPROVE.getValue())
+                .set(RefundApply::getStatus, RefundStatus.CANCEL.getValue())
+                .set(RefundApply::getMessage, RefundStatus.CANCEL.getProgressName())
+                .set(RefundApply::getFinishTime, LocalDateTime.now())
+                .update();
+        if (!success) throw new BizIllegalException(TradeErrorInfo.REFUND_APPROVED);
+        // 3.以真实申请关联的订单明细恢复已支付状态。
+        OrderDetail detail = new OrderDetail();
+        detail.setId(apply.getOrderDetailId());
+        detail.setStatus(OrderStatus.PAYED.getValue());
+        detail.setRefundStatus(RefundStatus.CANCEL.getValue());
+        if (!detailService.updateById(detail)) throw new DbException(ErrorInfo.Msg.DB_UPDATE_EXCEPTION);
     }
 
     @Override
@@ -387,6 +404,7 @@ public class RefundApplyServiceImpl extends ServiceImpl<RefundApplyMapper, Refun
 
         // 2.获取最近一次记录，转换vo
         RefundApply apply = refundApplies.get(0);
+        requireRefundAccess(apply);
         RefundApplyVO vo = BeanUtils.copyBean(apply, RefundApplyVO.class);
 
         // 3.查询订单信息

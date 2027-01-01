@@ -392,7 +392,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     public OrderVO queryOrderById(Long id) {
         // 1.查询订单
         Order order = getById(id);
-        if (order == null) {
+        if (order == null || UserContext.getUser() == null || !Objects.equals(order.getUserId(), UserContext.getUser())) {
             throw new BadRequestException(ORDER_NOT_EXISTS);
         }
         // 2.查询订单详情
@@ -415,7 +415,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     public PlaceOrderResultVO queryOrderStatus(Long orderId) {
         // 1.查询订单
         Order order = getById(orderId);
-        if (order == null) {
+        if (order == null || UserContext.getUser() == null || !Objects.equals(order.getUserId(), UserContext.getUser())) {
             throw new BizIllegalException(ORDER_NOT_EXISTS);
         }
         // 2.计算超时时间

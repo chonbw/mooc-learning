@@ -65,4 +65,23 @@ class PaymentOwnershipRegressionTest {
         orderService.handlePaySuccess(PayResultDTO.builder().bizOrderId(1L).status(PayResultDTO.PAYING).build());
         verifyNoInteractions(details,mq);
     }
+    @Test void anotherUsersOrderCannotBeReadOrPaid(){
+        assertThrows(BadRequestException.class,()->orderService.queryOrderById(1L));
+        assertThrows(com.mooc.common.exceptions.BizIllegalException.class,()->orderService.queryOrderStatus(1L));
+        PayApplyFormDTO form = new PayApplyFormDTO(); form.setOrderId(1L);
+        assertThrows(BadRequestException.class,()->pay.applyPayOrder(form));
+        verifyNoInteractions(client);
+    }
+    @Test void refundDetailsRejectAnotherStudent(){
+        UserClient users=mock(UserClient.class);
+        UserDTO student=new UserDTO();student.setType(UserType.STUDENT.getValue());
+        when(users.queryUserById(10L)).thenReturn(student);
+        RefundApplyServiceImpl refunds=spy(new RefundApplyServiceImpl(null,null,details,users,null,null,null,mq));
+        RefundApply row=new RefundApply();row.setId(3L);row.setUserId(20L);
+        doReturn(row).when(refunds).getById(3L);
+        doReturn(java.util.List.of(row)).when(refunds).queryByDetailId(2L);
+        assertThrows(BadRequestException.class,()->refunds.queryRefundDetailById(3L));
+        assertThrows(BadRequestException.class,()->refunds.queryRefundDetailByDetailId(2L));
+        assertThrows(BadRequestException.class,()->refunds.cancelRefundApply(new RefundCancelDTO()));
+    }
 }
