@@ -76,7 +76,8 @@ class PaymentOwnershipRegressionTest {
         UserClient users=mock(UserClient.class);
         UserDTO student=new UserDTO();student.setType(UserType.STUDENT.getValue());
         when(users.queryUserById(10L)).thenReturn(student);
-        RefundApplyServiceImpl refunds=spy(new RefundApplyServiceImpl(null,null,details,users,null,null,null,mq));
+        RefundApplyServiceImpl refunds=mock(RefundApplyServiceImpl.class, CALLS_REAL_METHODS);
+        org.springframework.test.util.ReflectionTestUtils.setField(refunds, "userClient", users);
         RefundApply row=new RefundApply();row.setId(3L);row.setUserId(20L);
         doReturn(row).when(refunds).getById(3L);
         doReturn(java.util.List.of(row)).when(refunds).queryByDetailId(2L);
