@@ -29,6 +29,7 @@ public class NoteController {
 
     private final INoteService noteService;
     private final IInteractionReplyService replyService;
+    private final com.mooc.learning.service.IInteractionQuestionService questionService;
 
     @GetMapping("/{id}/likeable")
     public boolean isLikeable(@PathVariable("id") Long id, @RequestParam("bizType") String bizType) {
@@ -39,7 +40,13 @@ public class NoteController {
         }
         if ("QA".equals(bizType)) {
             InteractionReply reply = replyService.getById(id);
-            return reply != null && !Boolean.TRUE.equals(reply.getHidden());
+            if (reply == null || Boolean.TRUE.equals(reply.getHidden())) return false;
+            com.mooc.learning.domain.po.InteractionQuestion question = questionService.getById(reply.getQuestionId());
+            if (question == null || Boolean.TRUE.equals(question.getHidden())) return false;
+            if (reply.getAnswerId() == null || reply.getAnswerId() == 0) return true;
+            InteractionReply root = replyService.getById(reply.getAnswerId());
+            return root != null && !Boolean.TRUE.equals(root.getHidden())
+                    && java.util.Objects.equals(root.getQuestionId(), reply.getQuestionId());
         }
         return false;
     }

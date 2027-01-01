@@ -147,6 +147,7 @@ public class InteractionQuestionServiceImpl extends ServiceImpl<InteractionQuest
         if (CollUtils.isNotEmpty(answerIds)) {
             List<InteractionReply> replies = replyMapper.selectBatchIds(answerIds);
             for (InteractionReply reply : replies) {
+                if (Boolean.TRUE.equals(reply.getHidden())) continue;
                 replyMap.put(reply.getId(), reply);
                 if (!reply.getAnonymity()) {
                     userIds.add(reply.getUserId());
@@ -169,6 +170,7 @@ public class InteractionQuestionServiceImpl extends ServiceImpl<InteractionQuest
             // 4.1.将PO转为VO
             QuestionVO vo = BeanUtils.copyBean(r, QuestionVO.class);
             voList.add(vo);
+            if (Boolean.TRUE.equals(r.getAnonymity()) && !Objects.equals(r.getUserId(), UserContext.getUser())) vo.setUserId(null);
             // 4.2.封装提问者信息
             if(!r.getAnonymity()){
                 UserDTO userDTO = userMap.get(r.getUserId());
@@ -184,7 +186,7 @@ public class InteractionQuestionServiceImpl extends ServiceImpl<InteractionQuest
                 vo.setLatestReplyContent(reply.getContent());
                 if(!reply.getAnonymity()){
                     UserDTO user = userMap.get(reply.getUserId());
-                    vo.setLatestReplyUser(user.getName());
+                    if (user != null) vo.setLatestReplyUser(user.getName());
                 }
 
             }
@@ -208,6 +210,7 @@ public class InteractionQuestionServiceImpl extends ServiceImpl<InteractionQuest
         }
         // 4.封装VO
         QuestionVO vo = BeanUtils.copyBean(question, QuestionVO.class);
+        if (Boolean.TRUE.equals(question.getAnonymity()) && !Objects.equals(question.getUserId(), UserContext.getUser())) vo.setUserId(null);
         if (user != null) {
             vo.setUserName(user.getName());
             vo.setUserIcon(user.getIcon());
